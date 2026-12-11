@@ -1,7 +1,7 @@
 variable "region" {
   description = "Region AWS"
   type        = string
-  default     = "eu-west-3" # Paris
+  default     = "eu-north-1" # Stockholm
 }
 
 variable "project" {

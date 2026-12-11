@@ -43,7 +43,7 @@ resource "aws_key_pair" "main" {
 
 resource "aws_security_group" "web" {
   name        = "${var.project}-web-sg"
-  description = "SSH et HTTP limites a l'IP de l'administrateur"
+  description = "SSH et HTTP limites a l IP de l administrateur"
   vpc_id      = data.aws_vpc.default.id
 
   tags = {
