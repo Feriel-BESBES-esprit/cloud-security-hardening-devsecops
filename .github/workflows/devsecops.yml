@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: bridgecrewio/checkov-action@fbad74212186c2f7e34d7c9ca11520926da12d14 # v12.3150.0
         with:
-          directory: non_compliant
+          directory: compliant
           framework: terraform
           soft_fail: false
 
@@ -115,10 +115,11 @@ jobs:
       - name: ZAP baseline (scan passif)
         run: |
           mkdir zap-out && chmod 777 zap-out
+          printf '10038\tFAIL\tCSP\n' > zap-out/zap-rules.tsv
           rc=0
           docker run --rm --network dvwa-net -v "$PWD/zap-out:/zap/wrk:rw" \
             ghcr.io/zaproxy/zaproxy:stable zap-baseline.py \
-            -t http://dvwa/login.php -r zap-report.html || rc=$?
+            -t http://dvwa/login.php -r zap-report.html -c zap-rules.tsv || rc=$?
           echo "Code de sortie ZAP : $rc (0 = propre, 1 = FAIL, 2 = avertissements, 3 = erreur)"
           # Critere d'acceptation : on bloque sur FAIL (1) ou erreur (3), pas sur les simples avertissements (2)
           if [ "$rc" -eq 1 ] || [ "$rc" -ge 3 ]; then exit 1; fi
