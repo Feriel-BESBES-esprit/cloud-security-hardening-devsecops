@@ -14,8 +14,8 @@ jobs:
     name: Checkov - Terraform conforme (doit passer)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: bridgecrewio/checkov-action@v12
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: bridgecrewio/checkov-action@fbad74212186c2f7e34d7c9ca11520926da12d14 # v12.3150.0
         with:
           directory: compliant
           framework: terraform
@@ -25,8 +25,8 @@ jobs:
     name: Checkov - preuve que le gate bloque le non conforme
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: bridgecrewio/checkov-action@v12
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: bridgecrewio/checkov-action@fbad74212186c2f7e34d7c9ca11520926da12d14 # v12.3150.0
         id: scan
         continue-on-error: true
         with:
@@ -48,26 +48,37 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Nom d'image en minuscules (exige par GHCR)
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dvwa-patched" >> "$GITHUB_ENV"
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build (sans push)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: docker
           load: true
           tags: ${{ env.IMAGE }}:${{ github.sha }}
       - name: Trivy gate (HIGH/CRITICAL corrigeables)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ env.IMAGE }}:${{ github.sha }}
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+      # Image validee par Trivy : on la transmet telle quelle au job ZAP
+      - name: Exporter l'image validee pour ZAP
+        run: |
+          docker tag ${{ env.IMAGE }}:${{ github.sha }} dvwa-patched:ci
+          docker save dvwa-patched:ci -o dvwa-image.tar
+      - name: Archiver l'image validee
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dvwa-image
+          path: dvwa-image.tar
+          retention-days: 1
       - name: Login GHCR
         if: github.ref == 'refs/heads/main'
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -78,3 +89,42 @@ jobs:
           docker tag ${{ env.IMAGE }}:${{ github.sha }} ${{ env.IMAGE }}:latest
           docker push ${{ env.IMAGE }}:${{ github.sha }}
           docker push ${{ env.IMAGE }}:latest
+
+  zap-baseline:
+    name: ZAP - baseline DVWA
+    runs-on: ubuntu-latest
+    needs: trivy-image
+    steps:
+      - name: Recuperer l'image validee par Trivy
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dvwa-image
+      - name: Demarrer DVWA ephemere
+        run: |
+          docker load -i dvwa-image.tar
+          docker network create dvwa-net
+          docker run -d --name db --network dvwa-net \
+            -e MYSQL_ROOT_PASSWORD=dvwa -e MYSQL_DATABASE=dvwa \
+            -e MYSQL_USER=dvwa -e MYSQL_PASSWORD=p@ssw0rd mariadb:10
+          docker run -d --name dvwa --network dvwa-net -p 8080:80 \
+            -e DB_SERVER=db dvwa-patched:ci
+          for i in $(seq 1 30); do
+            curl -s -o /dev/null http://localhost:8080/login.php && break
+            sleep 2
+          done
+      - name: ZAP baseline (scan passif)
+        run: |
+          mkdir zap-out && chmod 777 zap-out
+          rc=0
+          docker run --rm --network dvwa-net -v "$PWD/zap-out:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable zap-baseline.py \
+            -t http://dvwa/login.php -r zap-report.html || rc=$?
+          echo "Code de sortie ZAP : $rc (0 = propre, 1 = FAIL, 2 = avertissements, 3 = erreur)"
+          # Critere d'acceptation : on bloque sur FAIL (1) ou erreur (3), pas sur les simples avertissements (2)
+          if [ "$rc" -eq 1 ] || [ "$rc" -ge 3 ]; then exit 1; fi
+      - name: Publier le rapport ZAP
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zap-report
+          path: zap-out/zap-report.html
